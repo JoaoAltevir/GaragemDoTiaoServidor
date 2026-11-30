@@ -1,12 +1,15 @@
 package dao;
 
-import java.sql.*;
-import entities.User;
-import entities.SessionUser;
-
 import java.io.IOException;
-import java.util.List;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.List;
+
+import entities.SessionUser;
+import entities.User;
 
 public class UserDAO {
 
@@ -21,7 +24,6 @@ public class UserDAO {
             stmt.setString(3, user.getPassword());
             stmt.setString(4, user.getRole());
             stmt.executeUpdate();
-
         } catch (SQLException e) {
             throw e;
         } catch (IOException e) {
@@ -30,11 +32,16 @@ public class UserDAO {
     }
 
     public User getUserByUsername(String username) throws SQLException {
-        String sql = "SELECT * FROM usuario WHERE username = ?";
-        try (
-            Connection conn = BancoDados.conectar();
-            PreparedStatement stmt = conn.prepareStatement(sql);
-        ) {
+        try (Connection conn = BancoDados.conectar()) {
+            return getUserByUsername(conn, username, false);
+        } catch (IOException e) {
+            throw new SQLException("Erro ao conectar ao banco de dados", e);
+        }
+    }
+
+    public User getUserByUsername(Connection conn, String username, boolean forUpdate) throws SQLException {
+        String sql = "SELECT * FROM usuario WHERE username = ?" + (forUpdate ? " FOR UPDATE" : "");
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, username);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
@@ -49,10 +56,6 @@ public class UserDAO {
                 }
                 return null;
             }
-        } catch (SQLException e) {
-            throw e;
-        } catch (IOException e) {
-            throw new SQLException("Erro ao conectar ao banco de dados", e);
         }
     }
 
@@ -66,7 +69,6 @@ public class UserDAO {
             stmt.setString(2, token);
             stmt.setString(3, ipAddress);
             stmt.executeUpdate();
-
         } catch (SQLException e) {
             throw e;
         } catch (IOException e) {
@@ -74,15 +76,14 @@ public class UserDAO {
         }
     }
 
-    public void logout(String token) throws SQLException {
+    public int logout(String token) throws SQLException {
         String sql = "DELETE FROM sessao_usuario WHERE token = ?";
         try (
             Connection conn = BancoDados.conectar();
             PreparedStatement stmt = conn.prepareStatement(sql);
         ) {
             stmt.setString(1, token);
-            stmt.executeUpdate();
-
+            return stmt.executeUpdate();
         } catch (SQLException e) {
             throw e;
         } catch (IOException e) {
@@ -99,10 +100,9 @@ public class UserDAO {
             st.setString(1, name);
             st.setString(2, username);
             return st.executeUpdate();
-
         } catch (SQLException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (IOException e) {
             throw new SQLException("Erro ao conectar no banco", e);
         }
     }
@@ -116,7 +116,6 @@ public class UserDAO {
             st.setString(1, password);
             st.setString(2, username);
             st.executeUpdate();
-
         } catch (SQLException e) {
             throw e;
         } catch (IOException e) {
@@ -125,25 +124,10 @@ public class UserDAO {
     }
 
     public int deleteUser(String username) throws SQLException {
-        String sqlVeiculo = "DELETE FROM veiculo WHERE username = ?";
-        String sqlSessao = "DELETE FROM sessao_usuario WHERE username = ?";
-        String sqlUsuario = "DELETE FROM usuario WHERE username = ?";
         try (Connection conn = BancoDados.conectar()) {
             conn.setAutoCommit(false);
-            try (
-                PreparedStatement stmtVeiculo = conn.prepareStatement(sqlVeiculo);
-                PreparedStatement stmtSessao = conn.prepareStatement(sqlSessao);
-                PreparedStatement stmtUsuario = conn.prepareStatement(sqlUsuario);
-            ) {
-                stmtVeiculo.setString(1, username);
-                stmtVeiculo.executeUpdate();
-
-                stmtSessao.setString(1, username);
-                stmtSessao.executeUpdate();
-
-                stmtUsuario.setString(1, username);
-                int rows = stmtUsuario.executeUpdate();
-
+            try {
+                int rows = deleteUser(conn, username);
                 conn.commit();
                 return rows;
             } catch (SQLException e) {
@@ -152,10 +136,28 @@ public class UserDAO {
             } finally {
                 conn.setAutoCommit(true);
             }
-        } catch (SQLException e) {
-            throw e;
         } catch (IOException e) {
             throw new SQLException("Erro ao conectar no banco", e);
+        }
+    }
+
+    public int deleteUser(Connection conn, String username) throws SQLException {
+        String sqlVeiculo = "DELETE FROM veiculo WHERE username = ?";
+        String sqlSessao = "DELETE FROM sessao_usuario WHERE username = ?";
+        String sqlUsuario = "DELETE FROM usuario WHERE username = ?";
+        try (
+            PreparedStatement stmtVeiculo = conn.prepareStatement(sqlVeiculo);
+            PreparedStatement stmtSessao = conn.prepareStatement(sqlSessao);
+            PreparedStatement stmtUsuario = conn.prepareStatement(sqlUsuario);
+        ) {
+            stmtVeiculo.setString(1, username);
+            stmtVeiculo.executeUpdate();
+
+            stmtSessao.setString(1, username);
+            stmtSessao.executeUpdate();
+
+            stmtUsuario.setString(1, username);
+            return stmtUsuario.executeUpdate();
         }
     }
 
@@ -178,8 +180,8 @@ public class UserDAO {
     }
 
     public List<User> getAllUsers() throws SQLException {
-        String sql = "SELECT * FROM usuario";
-        List<User> users = new ArrayList<User>();
+        String sql = "SELECT * FROM usuario ORDER BY username ASC";
+        List<User> users = new ArrayList<>();
 
         try (
             Connection conn = BancoDados.conectar();
@@ -194,20 +196,19 @@ public class UserDAO {
                 u.setRole(rs.getString("role"));
                 u.setCreatedAt(rs.getTimestamp("created_at"));
                 u.setUpdatedAt(rs.getTimestamp("updated_at"));
-
                 users.add(u);
             }
             return users;
-
-        } catch (Exception e) {
-            System.out.println("Falha na busca ou não tem usuários cadastrados " + e.getMessage());
-            return null;
+        } catch (SQLException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new SQLException("Erro ao conectar ao banco de dados", e);
         }
     }
 
     public List<SessionUser> getAllSessionUsers() throws SQLException {
-        String sql = "SELECT * FROM sessao_usuario";
-        List<SessionUser> users = new ArrayList<SessionUser>();
+        String sql = "SELECT * FROM sessao_usuario ORDER BY created_at DESC";
+        List<SessionUser> users = new ArrayList<>();
 
         try (
             Connection conn = BancoDados.conectar();
@@ -219,14 +220,13 @@ public class UserDAO {
                 u.setUsername(rs.getString("username"));
                 u.setToken(rs.getString("token"));
                 u.setIpAddress(rs.getString("ip_address"));
-
                 users.add(u);
             }
             return users;
-
-        } catch (Exception e) {
-            System.out.println("Erro ao buscar ou sem sessões cadastradas!" + e.getMessage());
-            return null;
+        } catch (SQLException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new SQLException("Erro ao conectar ao banco de dados", e);
         }
     }
 
@@ -237,18 +237,16 @@ public class UserDAO {
             PreparedStatement st = conn.prepareStatement(sql);
         ) {
             st.setString(1, username);
-
             try (ResultSet rs = st.executeQuery()) {
                 if (rs.next()) {
                     return rs.getString("password");
-                } else {
-                    throw new SQLException("Usuário não encontrado.");
                 }
+                return null;
             }
-
-        } catch (Exception e) {
-            throw new SQLException(e);
+        } catch (SQLException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new SQLException("Erro ao conectar ao banco de dados", e);
         }
     }
-
 }

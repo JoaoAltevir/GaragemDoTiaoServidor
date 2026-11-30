@@ -1,15 +1,23 @@
 package service;
 
+import java.io.IOException;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
+import dao.BancoDados;
+import dao.TicketDAO;
 import dao.VagaDAO;
 import dao.VehicleDAO;
 import entities.Session;
+import entities.Ticket;
 import entities.User;
 import entities.Vaga;
 import entities.Vehicle;
@@ -18,134 +26,85 @@ public class VagaService {
 
     private final VagaDAO vagaDAO = new VagaDAO();
     private final VehicleDAO vehicleDAO = new VehicleDAO();
+    private final TicketDAO ticketDAO = new TicketDAO();
     private final UserService userService = new UserService();
 
-    public synchronized JsonObject createVaga(JsonObject req) {
-        JsonObject res = new JsonObject();
+    public JsonObject createVaga(JsonObject req) {
         try {
-            if (req == null || !req.has("data") || req.get("data").isJsonNull() || !req.get("data").isJsonObject()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            JsonObject dataObj = req.get("data").getAsJsonObject();
-            if (!hasNonBlankString(dataObj, "token")) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            if (token == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            String token = dataObj.get("token").getAsString().trim();
             User loggedUser = userService.getAuthenticatedUser(token);
             if (loggedUser == null) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Sessão expirada ou encerrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
             }
 
             if (!"admin".equalsIgnoreCase(loggedUser.getRole())) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Operação não autorizada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, "Operação permitida somente a administradores.");
             }
 
-            if (!hasNonBlankString(dataObj, "spotName") || !hasNonBlankString(dataObj, "type")
-                    || !dataObj.has("floor") || dataObj.get("floor").isJsonNull()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            String spotName = ProtocolUtils.getNonBlankString(dataObj, "spotName");
+            String type = ProtocolUtils.getNonBlankString(dataObj, "type");
+            Integer floor = ProtocolUtils.getStrictInt(dataObj, "floor");
+
+            if (spotName == null || type == null || floor == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            String spotName = dataObj.get("spotName").getAsString().trim();
-            String type = dataObj.get("type").getAsString().trim();
-
-            if (!isValidSpotName(spotName) || !isValidType(type)) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            if (!ProtocolUtils.isValidSpotName(spotName) || !ProtocolUtils.isValidType(type)) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            int floor;
-            try {
-                if (!dataObj.get("floor").isJsonPrimitive() || !dataObj.get("floor").getAsJsonPrimitive().isNumber()) {
-                    throw new IllegalArgumentException();
+            synchronized (ProtocolUtils.OPERATION_LOCK) {
+                Vaga existing = vagaDAO.getVagaBySpotName(spotName);
+                if (existing != null) {
+                    return ProtocolUtils.buildError(409, "Já existe uma vaga com esse nome.");
                 }
-                floor = dataObj.get("floor").getAsInt();
-            } catch (Exception e) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+
+                Vaga vaga = new Vaga();
+                vaga.setSpotName(spotName);
+                vaga.setFloor(floor);
+                vaga.setType(type);
+                vaga.setStatus("disponivel");
+                vaga.setLicensePlate(null);
+
+                vagaDAO.createVaga(vaga);
+                loadAllVagas();
+
+                return ProtocolUtils.buildResponse(201, "Vaga criada com sucesso", JsonNull.INSTANCE);
             }
 
-            Vaga existing = vagaDAO.getVagaBySpotName(spotName);
-            if (existing != null) {
-                res.addProperty("statusCode", 409);
-                res.addProperty("message", "Vaga já existe.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
-            }
-
-            Vaga vaga = new Vaga();
-            vaga.setSpotName(spotName);
-            vaga.setFloor(floor);
-            vaga.setType(type);
-            vaga.setStatus("disponivel");
-            vaga.setLicensePlate(null);
-
-            vagaDAO.createVaga(vaga);
-            loadAllVagas();
-
-            res.addProperty("statusCode", 201);
-            res.addProperty("message", "Vaga criada com sucesso");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
-
+        } catch (SQLIntegrityConstraintViolationException e) {
+            return ProtocolUtils.buildError(409, "Já existe uma vaga com esse nome.");
         } catch (SQLException e) {
-            res.addProperty("statusCode", 500);
-            res.addProperty("message", "Erro interno no servidor.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
         } catch (Exception e) {
-            res.addProperty("statusCode", 400);
-            res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
         }
     }
 
     public JsonObject getVagas(JsonObject req) {
-        JsonObject res = new JsonObject();
         try {
-            if (req == null || !req.has("data") || req.get("data").isJsonNull() || !req.get("data").isJsonObject()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            JsonObject dataObj = req.get("data").getAsJsonObject();
-            if (!hasNonBlankString(dataObj, "token")) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            if (token == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            String token = dataObj.get("token").getAsString().trim();
             User loggedUser = userService.getAuthenticatedUser(token);
             if (loggedUser == null) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Sessão expirada ou encerrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
             }
 
             List<Vaga> vagas = vagaDAO.getAllVagas();
@@ -165,404 +124,324 @@ public class VagaService {
                 dataArray.add(obj);
             }
 
-            res.addProperty("statusCode", 200);
-            res.addProperty("message", "Vagas obtidas com sucesso");
-            res.add("data", dataArray);
-            return res;
+            return ProtocolUtils.buildResponse(200, "Vagas obtidas com sucesso", dataArray);
 
         } catch (SQLException e) {
-            res.addProperty("statusCode", 500);
-            res.addProperty("message", "Erro interno no servidor.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
         } catch (Exception e) {
-            res.addProperty("statusCode", 400);
-            res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
         }
     }
 
-    public synchronized JsonObject updateVaga(JsonObject req) {
-        JsonObject res = new JsonObject();
+    public JsonObject getAvailability(JsonObject req) {
         try {
-            if (req == null || !req.has("data") || req.get("data").isJsonNull() || !req.get("data").isJsonObject()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            JsonObject dataObj = req.get("data").getAsJsonObject();
-            if (!hasNonBlankString(dataObj, "token") || !hasNonBlankString(dataObj, "spotName")) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            if (token == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
-
-            String token = dataObj.get("token").getAsString().trim();
-            String spotName = dataObj.get("spotName").getAsString().trim();
 
             User loggedUser = userService.getAuthenticatedUser(token);
             if (loggedUser == null) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Sessão expirada ou encerrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
             }
 
-            Vaga vaga = vagaDAO.getVagaBySpotName(spotName);
-            if (vaga == null) {
-                res.addProperty("statusCode", 404);
-                res.addProperty("message", "Vaga não encontrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            List<Vaga> vagas = vagaDAO.getAllVagas();
+            if (vagas.isEmpty()) {
+                return ProtocolUtils.buildResponse(200, "Não há vagas cadastradas no momento.", new JsonArray());
             }
 
-            boolean isAdmin = "admin".equalsIgnoreCase(loggedUser.getRole());
+            // [0]=totalSpots, [1]=availableSpots, [2]=availableEletrico, [3]=availableCombustao
+            Map<Integer, int[]> byFloor = new TreeMap<>();
+            int totalAvailableAllFloors = 0;
 
-            if (dataObj.has("newSpotName") && !dataObj.get("newSpotName").isJsonNull()) {
-                if (!isAdmin) {
-                    res.addProperty("statusCode", 401);
-                    res.addProperty("message", "Operação não autorizada.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                String newSpotName = dataObj.get("newSpotName").getAsString().trim();
-                if (!isValidSpotName(newSpotName)) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                if (!newSpotName.equals(spotName)) {
-                    Vaga conflict = vagaDAO.getVagaBySpotName(newSpotName);
-                    if (conflict != null) {
-                        res.addProperty("statusCode", 409);
-                        res.addProperty("message", "Já existe uma vaga com o nome informado.");
-                        res.add("data", JsonNull.INSTANCE);
-                        return res;
-                    }
-                    vaga.setSpotName(newSpotName);
-                }
-            }
-
-            if (dataObj.has("floor") && !dataObj.get("floor").isJsonNull()) {
-                if (!isAdmin) {
-                    res.addProperty("statusCode", 401);
-                    res.addProperty("message", "Operação não autorizada.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                int newFloor;
-                try {
-                    if (!dataObj.get("floor").isJsonPrimitive() || !dataObj.get("floor").getAsJsonPrimitive().isNumber()) {
-                        throw new IllegalArgumentException();
-                    }
-                    newFloor = dataObj.get("floor").getAsInt();
-                } catch (Exception e) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                vaga.setFloor(newFloor);
-            }
-
-            if (dataObj.has("type") && !dataObj.get("type").isJsonNull()) {
-                String newType = dataObj.get("type").getAsString().trim();
-                if (!isValidType(newType)) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                if (!newType.equals(vaga.getType())) {
-                    if (!isAdmin) {
-                        res.addProperty("statusCode", 401);
-                        res.addProperty("message", "Operação não autorizada.");
-                        res.add("data", JsonNull.INSTANCE);
-                        return res;
-                    }
-                    vaga.setType(newType);
-                }
-            }
-
-            boolean explicitNullPlate = dataObj.has("licensePlate") && dataObj.get("licensePlate").isJsonNull();
-            boolean hasStatusField = dataObj.has("status") && !dataObj.get("status").isJsonNull();
-
-            String targetStatus = vaga.getStatus();
-            if (hasStatusField) {
-                targetStatus = dataObj.get("status").getAsString().trim();
-                if (!isValidStatus(targetStatus)) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-            } else if (explicitNullPlate) {
-                targetStatus = "disponivel";
-            } else if (hasNonBlankString(dataObj, "licensePlate")) {
-                targetStatus = "ocupada";
-            }
-
-            if ("fora_de_servico".equals(targetStatus)) {
-                if (!isAdmin) {
-                    res.addProperty("statusCode", 401);
-                    res.addProperty("message", "Operação não autorizada.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                if (!"disponivel".equalsIgnoreCase(vaga.getStatus()) && !"fora_de_servico".equalsIgnoreCase(vaga.getStatus())) {
-                    res.addProperty("statusCode", 409);
-                    res.addProperty("message", "A vaga só pode ser alterada para fora de serviço se estiver disponível.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                vaga.setStatus("fora_de_servico");
-                vaga.setLicensePlate(null);
-            } else if ("disponivel".equals(targetStatus)) {
-                if (!isAdmin && "ocupada".equalsIgnoreCase(vaga.getStatus()) && vaga.getLicensePlate() != null) {
-                    Vehicle currentVehicle = vehicleDAO.getVehicleByLicensePlate(vaga.getLicensePlate());
-                    if (currentVehicle == null || !currentVehicle.getUsername().equals(loggedUser.getUsername())) {
-                        res.addProperty("statusCode", 401);
-                        res.addProperty("message", "Operação não autorizada.");
-                        res.add("data", JsonNull.INSTANCE);
-                        return res;
+            for (Vaga vaga : vagas) {
+                int[] counts = byFloor.computeIfAbsent(vaga.getFloor(), k -> new int[4]);
+                counts[0]++;
+                if ("disponivel".equalsIgnoreCase(vaga.getStatus())) {
+                    counts[1]++;
+                    totalAvailableAllFloors++;
+                    if ("eletrico".equalsIgnoreCase(vaga.getType())) {
+                        counts[2]++;
+                    } else if ("combustao".equalsIgnoreCase(vaga.getType())) {
+                        counts[3]++;
                     }
                 }
-                if (!isAdmin && "fora_de_servico".equalsIgnoreCase(vaga.getStatus())) {
-                    res.addProperty("statusCode", 401);
-                    res.addProperty("message", "Operação não autorizada.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-                vaga.setStatus("disponivel");
-                vaga.setLicensePlate(null);
-            } else if ("ocupada".equals(targetStatus)) {
-                String plateToUse = vaga.getLicensePlate();
-                if (hasNonBlankString(dataObj, "licensePlate")) {
-                    plateToUse = dataObj.get("licensePlate").getAsString().trim();
-                } else if (explicitNullPlate) {
-                    plateToUse = null;
-                }
-
-                if (plateToUse == null || plateToUse.isEmpty()) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                if ("fora_de_servico".equalsIgnoreCase(vaga.getStatus())) {
-                    res.addProperty("statusCode", 409);
-                    res.addProperty("message", "Vaga fora de serviço.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                if ("ocupada".equalsIgnoreCase(vaga.getStatus())
-                        && vaga.getLicensePlate() != null && !vaga.getLicensePlate().equalsIgnoreCase(plateToUse)) {
-                    res.addProperty("statusCode", 409);
-                    res.addProperty("message", "Vaga já está ocupada.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                Vehicle vehicle = vehicleDAO.getVehicleByLicensePlate(plateToUse);
-                if (vehicle == null) {
-                    res.addProperty("statusCode", 404);
-                    res.addProperty("message", "Veículo não encontrado.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                if (!isAdmin && !vehicle.getUsername().equals(loggedUser.getUsername())) {
-                    res.addProperty("statusCode", 404);
-                    res.addProperty("message", "Veículo não encontrado.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                if (!vehicle.getType().equalsIgnoreCase(vaga.getType())) {
-                    res.addProperty("statusCode", 400);
-                    res.addProperty("message", "Tipo do veículo incompatível com o tipo da vaga.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                Vaga parkedSpot = vagaDAO.getVagaByLicensePlate(vehicle.getLicensePlate());
-                if (parkedSpot != null && !parkedSpot.getSpotName().equals(spotName)) {
-                    res.addProperty("statusCode", 409);
-                    res.addProperty("message", "Veículo já está estacionado em outra vaga.");
-                    res.add("data", JsonNull.INSTANCE);
-                    return res;
-                }
-
-                vaga.setStatus("ocupada");
-                vaga.setLicensePlate(vehicle.getLicensePlate());
             }
 
-            vagaDAO.updateVaga(spotName, vaga);
-            loadAllVagas();
+            JsonArray dataArray = new JsonArray();
+            for (Map.Entry<Integer, int[]> entry : byFloor.entrySet()) {
+                int[] counts = entry.getValue();
+                JsonObject floorObj = new JsonObject();
+                floorObj.addProperty("floor", entry.getKey());
+                floorObj.addProperty("totalSpots", counts[0]);
+                floorObj.addProperty("availableSpots", counts[1]);
+                floorObj.addProperty("availableEletrico", counts[2]);
+                floorObj.addProperty("availableCombustao", counts[3]);
+                dataArray.add(floorObj);
+            }
 
-            res.addProperty("statusCode", 200);
-            res.addProperty("message", "Vaga atualizada com sucesso");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            String message = totalAvailableAllFloors == 0
+                    ? "Não há vagas disponíveis no momento."
+                    : "Vagas obtidas com sucesso";
+            return ProtocolUtils.buildResponse(200, message, dataArray);
 
         } catch (SQLException e) {
-            res.addProperty("statusCode", 500);
-            res.addProperty("message", "Erro interno no servidor.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
         } catch (Exception e) {
-            res.addProperty("statusCode", 400);
-            res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
         }
     }
 
-    public synchronized JsonObject deleteVaga(JsonObject req) {
-        JsonObject res = new JsonObject();
+    public JsonObject updateVaga(JsonObject req) {
         try {
-            if (req == null || !req.has("data") || req.get("data").isJsonNull() || !req.get("data").isJsonObject()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            JsonObject dataObj = req.get("data").getAsJsonObject();
-            if (!hasNonBlankString(dataObj, "token") || !hasNonBlankString(dataObj, "spotName")) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            String spotName = ProtocolUtils.getNonBlankString(dataObj, "spotName");
+            if (token == null || spotName == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
-
-            String token = dataObj.get("token").getAsString().trim();
-            String spotName = dataObj.get("spotName").getAsString().trim();
 
             User loggedUser = userService.getAuthenticatedUser(token);
             if (loggedUser == null) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Sessão expirada ou encerrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
             }
 
             if (!"admin".equalsIgnoreCase(loggedUser.getRole())) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Operação não autorizada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, "Operação permitida somente a administradores");
             }
 
-            Vaga vaga = vagaDAO.getVagaBySpotName(spotName);
-            if (vaga == null) {
-                res.addProperty("statusCode", 404);
-                res.addProperty("message", "Vaga não encontrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            // Na EP-3, licensePlate não pode ser vinculada manualmente via updatevaga
+            if (dataObj.has("licensePlate") && !dataObj.get("licensePlate").isJsonNull()) {
+                return ProtocolUtils.buildError(400,
+                        "Não é possível marcar a vaga como ocupada manualmente. A ocupação é feita pela entrada do veículo.");
             }
 
-            if ("ocupada".equalsIgnoreCase(vaga.getStatus()) || vaga.getLicensePlate() != null) {
-                res.addProperty("statusCode", 409);
-                res.addProperty("message", "Vagas ocupadas não podem ser excluídas.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            boolean hasNewSpotName = dataObj.has("newSpotName") && !dataObj.get("newSpotName").isJsonNull();
+            boolean hasFloor = dataObj.has("floor") && !dataObj.get("floor").isJsonNull();
+            boolean hasStatus = dataObj.has("status") && !dataObj.get("status").isJsonNull();
+
+            if (!hasNewSpotName && !hasFloor && !hasStatus) {
+                return ProtocolUtils.buildError(400, "Nenhuma alteração informada para a vaga.");
             }
 
-            vagaDAO.deleteVaga(spotName);
-            loadAllVagas();
+            String newSpotName = null;
+            if (hasNewSpotName) {
+                newSpotName = ProtocolUtils.getNonBlankString(dataObj, "newSpotName");
+                if (newSpotName == null || !ProtocolUtils.isValidSpotName(newSpotName)) {
+                    return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+                }
+            }
 
-            res.addProperty("statusCode", 200);
-            res.addProperty("message", "Vaga removida com sucesso");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            Integer newFloor = null;
+            if (hasFloor) {
+                newFloor = ProtocolUtils.getStrictInt(dataObj, "floor");
+                if (newFloor == null) {
+                    return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+                }
+            }
 
-        } catch (SQLException e) {
-            res.addProperty("statusCode", 500);
-            res.addProperty("message", "Erro interno no servidor.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            String newStatus = null;
+            if (hasStatus) {
+                newStatus = ProtocolUtils.getNonBlankString(dataObj, "status");
+                if (newStatus == null) {
+                    return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+                }
+                if ("ocupada".equals(newStatus)) {
+                    return ProtocolUtils.buildError(400,
+                            "Não é possível marcar a vaga como ocupada manualmente. A ocupação é feita pela entrada do veículo.");
+                }
+                if (!"disponivel".equals(newStatus) && !"fora_de_servico".equals(newStatus)) {
+                    return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+                }
+            }
+
+            synchronized (ProtocolUtils.OPERATION_LOCK) {
+                try (Connection conn = BancoDados.conectar()) {
+                    conn.setAutoCommit(false);
+                    try {
+                        Vaga vaga = vagaDAO.getVagaBySpotName(conn, spotName, true);
+                        if (vaga == null) {
+                            conn.rollback();
+                            return ProtocolUtils.buildError(404, "Vaga não encontrada. Verifique o nome informado.");
+                        }
+
+                        if ("ocupada".equalsIgnoreCase(vaga.getStatus()) || vaga.getLicensePlate() != null) {
+                            conn.rollback();
+                            return ProtocolUtils.buildError(409, "A vaga está ocupada. Registre a saída do veículo antes de alterá-la.");
+                        }
+
+                        if (hasNewSpotName && !newSpotName.equals(spotName)) {
+                            Vaga conflict = vagaDAO.getVagaBySpotName(conn, newSpotName, true);
+                            if (conflict != null) {
+                                conn.rollback();
+                                return ProtocolUtils.buildError(409, "Já existe uma vaga com esse nome.");
+                            }
+                            vaga.setSpotName(newSpotName);
+                        }
+
+                        if (hasFloor) {
+                            vaga.setFloor(newFloor);
+                        }
+
+                        if (hasStatus) {
+                            vaga.setStatus(newStatus);
+                        }
+
+                        vaga.setLicensePlate(null);
+
+                        vagaDAO.updateVaga(conn, spotName, vaga);
+                        conn.commit();
+
+                        loadAllVagas();
+                        return ProtocolUtils.buildResponse(200, "Vaga atualizada com sucesso", JsonNull.INSTANCE);
+                    } catch (SQLException e) {
+                        try {
+                            conn.rollback();
+                        } catch (SQLException ignored) {
+                        }
+                        throw e;
+                    } finally {
+                        try {
+                            conn.setAutoCommit(true);
+                        } catch (SQLException ignored) {
+                        }
+                    }
+                }
+            }
+
+        } catch (SQLIntegrityConstraintViolationException e) {
+            return ProtocolUtils.buildError(409, "Já existe uma vaga com esse nome.");
+        } catch (SQLException | IOException e) {
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
         } catch (Exception e) {
-            res.addProperty("statusCode", 400);
-            res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+        }
+    }
+
+    public JsonObject deleteVaga(JsonObject req) {
+        try {
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+            }
+
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            String spotName = ProtocolUtils.getNonBlankString(dataObj, "spotName");
+            if (token == null || spotName == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+            }
+
+            User loggedUser = userService.getAuthenticatedUser(token);
+            if (loggedUser == null) {
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
+            }
+
+            if (!"admin".equalsIgnoreCase(loggedUser.getRole())) {
+                return ProtocolUtils.buildError(401, "Operação permitida somente a administradores.");
+            }
+
+            synchronized (ProtocolUtils.OPERATION_LOCK) {
+                try (Connection conn = BancoDados.conectar()) {
+                    conn.setAutoCommit(false);
+                    try {
+                        Vaga vaga = vagaDAO.getVagaBySpotName(conn, spotName, true);
+                        if (vaga == null) {
+                            conn.rollback();
+                            return ProtocolUtils.buildError(404, "Vaga não encontrada. Verifique o nome informado.");
+                        }
+
+                        if ("ocupada".equalsIgnoreCase(vaga.getStatus()) || vaga.getLicensePlate() != null) {
+                            conn.rollback();
+                            return ProtocolUtils.buildError(409, "Vagas ocupadas não podem ser excluídas.");
+                        }
+
+                        vagaDAO.deleteVaga(conn, spotName);
+                        conn.commit();
+
+                        loadAllVagas();
+                        return ProtocolUtils.buildResponse(200, "Vaga removida com sucesso", JsonNull.INSTANCE);
+                    } catch (SQLException e) {
+                        try {
+                            conn.rollback();
+                        } catch (SQLException ignored) {
+                        }
+                        throw e;
+                    } finally {
+                        try {
+                            conn.setAutoCommit(true);
+                        } catch (SQLException ignored) {
+                        }
+                    }
+                }
+            }
+
+        } catch (SQLException | IOException e) {
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
+        } catch (Exception e) {
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
         }
     }
 
     public JsonObject findVehicle(JsonObject req) {
-        JsonObject res = new JsonObject();
         try {
-            if (req == null || !req.has("data") || req.get("data").isJsonNull() || !req.get("data").isJsonObject()) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            JsonObject dataObj = ProtocolUtils.extractDataObject(req);
+            if (dataObj == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            JsonObject dataObj = req.get("data").getAsJsonObject();
-            if (!hasNonBlankString(dataObj, "token") || !hasNonBlankString(dataObj, "licensePlate")) {
-                res.addProperty("statusCode", 400);
-                res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            if (dataObj.has("username") || dataObj.has("ownerUsername")) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
             }
 
-            String token = dataObj.get("token").getAsString().trim();
-            String licensePlate = dataObj.get("licensePlate").getAsString().trim();
+            String token = ProtocolUtils.getNonBlankString(dataObj, "token");
+            String licensePlate = ProtocolUtils.getNonBlankString(dataObj, "licensePlate");
+            if (token == null || licensePlate == null) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
+            }
 
             User loggedUser = userService.getAuthenticatedUser(token);
             if (loggedUser == null) {
-                res.addProperty("statusCode", 401);
-                res.addProperty("message", "Sessão expirada ou encerrada.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+                return ProtocolUtils.buildError(401, ProtocolUtils.MSG_INVALID_SESSION);
+            }
+
+            if (!ProtocolUtils.isValidLicensePlate(licensePlate)) {
+                return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_PLATE);
             }
 
             boolean isAdmin = "admin".equalsIgnoreCase(loggedUser.getRole());
             Vehicle vehicle = vehicleDAO.getVehicleByLicensePlate(licensePlate);
-            if (vehicle == null || (!isAdmin && !vehicle.getUsername().equals(loggedUser.getUsername()))) {
-                res.addProperty("statusCode", 404);
-                res.addProperty("message", "Veículo não encontrado.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            if (vehicle == null || (!isAdmin && !vehicle.getOwnerUsername().equals(loggedUser.getUsername()))) {
+                return ProtocolUtils.buildError(404, ProtocolUtils.MSG_VEHICLE_NOT_FOUND_CHECK_PLATE);
             }
 
-            Vaga vaga = vagaDAO.getVagaByLicensePlate(licensePlate);
-            if (vaga == null || !"ocupada".equalsIgnoreCase(vaga.getStatus())) {
-                res.addProperty("statusCode", 404);
-                res.addProperty("message", "Veículo não encontrado.");
-                res.add("data", JsonNull.INSTANCE);
-                return res;
+            Vaga vaga = vagaDAO.getVagaByLicensePlate(vehicle.getLicensePlate());
+            Ticket activeTicket = ticketDAO.getActiveTicketByLicensePlate(vehicle.getLicensePlate());
+            if (vaga == null || !"ocupada".equalsIgnoreCase(vaga.getStatus()) || activeTicket == null) {
+                return ProtocolUtils.buildError(404, ProtocolUtils.MSG_VEHICLE_NOT_PARKED);
             }
 
             JsonObject spotData = new JsonObject();
             spotData.addProperty("floor", vaga.getFloor());
             spotData.addProperty("spotName", vaga.getSpotName());
             spotData.addProperty("status", vaga.getStatus());
+            spotData.addProperty("ticketId", activeTicket.getTicketId());
+            spotData.addProperty("entryTime", activeTicket.getEntryTime());
 
-            res.addProperty("statusCode", 200);
-            res.addProperty("message", "Veiculo localizado com sucesso");
-            res.add("data", spotData);
-            return res;
+            return ProtocolUtils.buildResponse(200, "Veículo localizado com sucesso", spotData);
 
         } catch (SQLException e) {
-            res.addProperty("statusCode", 500);
-            res.addProperty("message", "Erro interno no servidor.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(500, ProtocolUtils.MSG_INTERNAL_ERROR);
         } catch (Exception e) {
-            res.addProperty("statusCode", 400);
-            res.addProperty("message", "Campos obrigatórios ausentes ou inválidos.");
-            res.add("data", JsonNull.INSTANCE);
-            return res;
+            return ProtocolUtils.buildError(400, ProtocolUtils.MSG_INVALID_FIELDS);
         }
     }
 
@@ -573,23 +452,7 @@ public class VagaService {
                 Session.setVagas(vagas);
             }
         } catch (Exception e) {
-            System.out.println("Erro ao carregar vagas: " + e.getMessage());
+            System.err.println("[ERRO] Erro ao carregar vagas: " + e.getMessage());
         }
-    }
-
-    private boolean hasNonBlankString(JsonObject obj, String key) {
-        return obj != null && obj.has(key) && !obj.get(key).isJsonNull() && !obj.get(key).getAsString().trim().isEmpty();
-    }
-
-    private boolean isValidSpotName(String spotName) {
-        return spotName != null && spotName.length() >= 1 && spotName.length() <= 4;
-    }
-
-    private boolean isValidType(String type) {
-        return "eletrico".equals(type) || "combustao".equals(type);
-    }
-
-    private boolean isValidStatus(String status) {
-        return "disponivel".equals(status) || "fora_de_servico".equals(status) || "ocupada".equals(status);
     }
 }

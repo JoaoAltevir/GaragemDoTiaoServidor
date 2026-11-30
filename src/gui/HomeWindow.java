@@ -4,12 +4,15 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.RenderingHints;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -23,8 +26,10 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -33,13 +38,16 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableColumnModel;
 
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
 import entities.Session;
 import entities.SessionUser;
+import entities.Ticket;
 import entities.User;
 import entities.Vaga;
 import entities.Vehicle;
+import service.ProtocolUtils;
 import service.ServerService;
 import service.SessionService;
 import service.UserService;
@@ -53,12 +61,18 @@ public class HomeWindow extends JFrame {
 	private static final Color TEXT = new Color(35, 45, 58);
 	private static final Color MUTED_TEXT = new Color(100, 112, 128);
 	private static final Color ACCENT = new Color(36, 95, 156);
+	private static final int MAX_LOG_CHARS = 80_000;
+	private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
 	private JTabbedPane tabbedPane;
 	private JTable table_users;
+	private JTable table_sessions;
 	private JTable table_vagas;
 	private JTable table_vehicles;
+	private JTable table_tickets;
+	private JTextArea txt_logs;
 	private JLabel lbl_status;
+	private JLabel lbl_sessions_count;
 	private JButton btn_add;
 	private JButton btn_update;
 	private JButton btn_delete;
@@ -85,6 +99,22 @@ public class HomeWindow extends JFrame {
 		recarregarDadosAssincrono();
 	}
 
+	public void appendLog(String message) {
+		if (message == null) return;
+		String timestamped = "[" + LocalTime.now().format(LOG_TIME_FORMAT) + "] " + message + "\n";
+		SwingUtilities.invokeLater(() -> {
+			if (txt_logs == null) return;
+			txt_logs.append(timestamped);
+			if (txt_logs.getDocument().getLength() > MAX_LOG_CHARS) {
+				try {
+					txt_logs.getDocument().remove(0, txt_logs.getDocument().getLength() - (MAX_LOG_CHARS / 2));
+				} catch (Exception ignored) {
+				}
+			}
+			txt_logs.setCaretPosition(txt_logs.getDocument().getLength());
+		});
+	}
+
 	public void refreshUserTable(List<User> users) {
 		SwingUtilities.invokeLater(() -> {
 			if (table_users == null) return;
@@ -103,6 +133,32 @@ public class HomeWindow extends JFrame {
 					ipAddress == null || ipAddress.isBlank() ? "-" : ipAddress,
 					user.getRole() != null ? user.getRole().toLowerCase() : "user",
 					status
+				});
+			}
+		});
+	}
+
+	public void refreshSessionsTable(List<SessionUser> sessions) {
+		SwingUtilities.invokeLater(() -> {
+			int count = sessions != null ? sessions.size() : 0;
+			if (lbl_sessions_count != null) {
+				lbl_sessions_count.setText("Sessões ativas: " + count);
+			}
+			if (table_sessions == null) return;
+			DefaultTableModel model = (DefaultTableModel) table_sessions.getModel();
+			model.setRowCount(0);
+
+			if (sessions == null) return;
+			for (SessionUser s : sessions) {
+				User u = Session.findUserByUsername(s.getUsername());
+				String role = u != null && u.getRole() != null ? u.getRole().toLowerCase() : "-";
+				String ip = s.getIpAddress() == null || s.getIpAddress().isBlank() ? "-" : s.getIpAddress();
+				model.addRow(new Object[] {
+					s.getUsername(),
+					role,
+					ip,
+					ProtocolUtils.maskToken(s.getToken()),
+					"Online"
 				});
 			}
 		});
@@ -136,12 +192,42 @@ public class HomeWindow extends JFrame {
 
 			if (vehicles == null) return;
 			for (Vehicle v : vehicles) {
+				String vehicleModel = v.getModel() == null || v.getModel().isBlank() ? "-" : v.getModel();
 				model.addRow(new Object[] {
 					v.getLicensePlate(),
 					v.getBrand(),
-					v.getModel(),
+					vehicleModel,
 					v.getType(),
-					v.getUsername() != null ? v.getUsername() : "-"
+					v.getOwnerUsername() != null ? v.getOwnerUsername() : "-"
+				});
+			}
+		});
+	}
+
+	public void refreshTicketTable(List<Ticket> tickets) {
+		SwingUtilities.invokeLater(() -> {
+			if (table_tickets == null) return;
+			DefaultTableModel model = (DefaultTableModel) table_tickets.getModel();
+			model.setRowCount(0);
+
+			if (tickets == null) return;
+			for (Ticket t : tickets) {
+				String exitTime = t.getExitTime() != null ? t.getExitTime() : "-";
+				String duration = t.getDurationMinutes() != null ? String.valueOf(t.getDurationMinutes()) : "-";
+				String amount = t.getAmount() != null ? "R$ " + t.getAmount().toPlainString() : "-";
+				String state = t.isActive() ? "Ativo" : "Encerrado";
+
+				model.addRow(new Object[] {
+					t.getTicketId(),
+					t.getLicensePlate(),
+					t.getSpotName(),
+					t.getFloor(),
+					t.getType(),
+					t.getEntryTime(),
+					exitTime,
+					duration,
+					amount,
+					state
 				});
 			}
 		});
@@ -149,11 +235,14 @@ public class HomeWindow extends JFrame {
 
 	public void refreshAllTables() {
 		refreshUserTable(sessionService.getAllUsers());
+		refreshSessionsTable(sessionService.getAllSessionUsers());
 		refreshVagaTable(sessionService.getAllVagas());
 		refreshVehicleTable(sessionService.getAllVehicles());
+		refreshTicketTable(sessionService.getAllTickets());
 	}
 
 	public void pararServidor() {
+		appendLog("[SERVIDOR] Parando servidor... Obrigado por acessar a garagem do Tiao!");
 		System.out.println("Parando servidor... Obrigado por acessar a garagem do Tiao!");
 		this.mainWindow.setVisible(true);
 		this.serverService.fecharServidor();
@@ -212,6 +301,7 @@ public class HomeWindow extends JFrame {
 							: "Operação concluída.";
 
 					setLoading(false, "[" + statusCode + "] " + message);
+					appendLog("[SERVIDOR-GUI] " + descricao + " -> [" + statusCode + "] " + message);
 
 					if (statusCode == 200 || statusCode == 201) {
 						JOptionPane.showMessageDialog(HomeWindow.this, message, "Sucesso (" + statusCode + ")", JOptionPane.INFORMATION_MESSAGE);
@@ -220,6 +310,7 @@ public class HomeWindow extends JFrame {
 					}
 				} catch (Exception ex) {
 					setLoading(false, "Erro ao executar operação");
+					appendLog("[ERRO] " + descricao + ": " + ex.getMessage());
 					JOptionPane.showMessageDialog(HomeWindow.this, "Erro inesperado: " + ex.getMessage(), "Erro (500)", JOptionPane.ERROR_MESSAGE);
 				}
 			}
@@ -228,14 +319,14 @@ public class HomeWindow extends JFrame {
 
 	private void initComponents(int port) {
 		setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-		setTitle("Servidor - Garagem do Tiao");
-		setSize(960, 600);
-		setMinimumSize(new java.awt.Dimension(760, 480));
+		setTitle("Servidor - Garagem do Tiao (EP3)");
+		setSize(1080, 720);
+		setMinimumSize(new Dimension(840, 560));
 		setLocationRelativeTo(null);
 
-		JPanel contentPane = new JPanel(new BorderLayout(0, 18));
+		JPanel contentPane = new JPanel(new BorderLayout(0, 14));
 		contentPane.setBackground(BACKGROUND);
-		contentPane.setBorder(BorderFactory.createEmptyBorder(22, 26, 20, 26));
+		contentPane.setBorder(BorderFactory.createEmptyBorder(18, 22, 18, 22));
 		setContentPane(contentPane);
 
 		JPanel header = new JPanel(new BorderLayout(0, 5));
@@ -252,13 +343,17 @@ public class HomeWindow extends JFrame {
 		headerLeft.add(title, BorderLayout.NORTH);
 		headerLeft.add(subtitle, BorderLayout.CENTER);
 
-		JPanel headerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+		JPanel headerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 4));
 		headerRight.setOpaque(false);
+		lbl_sessions_count = new JLabel("Sessões ativas: 0");
+		lbl_sessions_count.setFont(new Font("SansSerif", Font.BOLD, 13));
+		lbl_sessions_count.setForeground(new Color(31, 143, 86));
 		lbl_status = new JLabel("Pronto");
 		lbl_status.setFont(new Font("SansSerif", Font.PLAIN, 13));
 		lbl_status.setForeground(MUTED_TEXT);
 		btn_reload = createButton("Recarregar", false);
 		btn_reload.addActionListener(e -> recarregarDadosAssincrono());
+		headerRight.add(lbl_sessions_count);
 		headerRight.add(lbl_status);
 		headerRight.add(btn_reload);
 
@@ -272,10 +367,20 @@ public class HomeWindow extends JFrame {
 		tabbedPane.setForeground(TEXT);
 
 		tabbedPane.addTab("Usuários", createUsersTab());
+		tabbedPane.addTab("Sessões Ativas", createSessionsTab());
 		tabbedPane.addTab("Vagas", createVagasTab());
 		tabbedPane.addTab("Veículos", createVehiclesTab());
+		tabbedPane.addTab("Tickets", createTicketsTab());
 
-		contentPane.add(tabbedPane, BorderLayout.CENTER);
+		JPanel logsPanel = createLogsPanel();
+
+		JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, tabbedPane, logsPanel);
+		splitPane.setResizeWeight(0.65);
+		splitPane.setDividerSize(6);
+		splitPane.setBorder(null);
+		splitPane.setOpaque(false);
+
+		contentPane.add(splitPane, BorderLayout.CENTER);
 
 		JPanel footer = new JPanel(new BorderLayout());
 		footer.setOpaque(false);
@@ -305,27 +410,10 @@ public class HomeWindow extends JFrame {
 	}
 
 	private JPanel createUsersTab() {
-		JPanel tablePanel = new JPanel(new BorderLayout(0, 12));
-		tablePanel.setBackground(Color.WHITE);
-		tablePanel.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(new Color(222, 228, 235)),
-			BorderFactory.createEmptyBorder(16, 16, 16, 16)
-		));
-
-		JLabel tableTitle = new JLabel("Usuários Cadastrados e Sessões");
-		tableTitle.setFont(new Font("SansSerif", Font.BOLD, 16));
-		tableTitle.setForeground(TEXT);
-		tablePanel.add(tableTitle, BorderLayout.NORTH);
+		JPanel tablePanel = createCardPanel("Usuários Cadastrados e Sessões");
 
 		String[] columns = {"Nome", "Usuário", "IP", "Papel", "Status"};
-		DefaultTableModel model = new DefaultTableModel(null, columns) {
-			private static final long serialVersionUID = 1L;
-
-			@Override
-			public boolean isCellEditable(int row, int column) {
-				return false;
-			}
-		};
+		DefaultTableModel model = createReadOnlyModel(columns);
 
 		table_users = createStyledTable(model);
 
@@ -336,35 +424,33 @@ public class HomeWindow extends JFrame {
 		table_users.getColumnModel().getColumn(4).setCellRenderer(new StatusRenderer());
 		configureUserColumnWidths(table_users.getColumnModel());
 
-		JScrollPane scrollPane = new JScrollPane(table_users);
-		scrollPane.setBorder(BorderFactory.createLineBorder(new Color(222, 228, 235)));
-		scrollPane.getViewport().setBackground(Color.WHITE);
-		tablePanel.add(scrollPane, BorderLayout.CENTER);
+		tablePanel.add(createScrollPane(table_users), BorderLayout.CENTER);
+		return tablePanel;
+	}
+
+	private JPanel createSessionsTab() {
+		JPanel tablePanel = createCardPanel("Usuários Autenticados (Tempo Real)");
+
+		String[] columns = {"Usuário", "Papel", "IP", "Token (parcial)", "Status"};
+		DefaultTableModel model = createReadOnlyModel(columns);
+
+		table_sessions = createStyledTable(model);
+
+		DefaultTableCellRenderer textRenderer = createTextRenderer();
+		for (int column = 0; column < columns.length - 1; column++) {
+			table_sessions.getColumnModel().getColumn(column).setCellRenderer(textRenderer);
+		}
+		table_sessions.getColumnModel().getColumn(4).setCellRenderer(new StatusRenderer());
+
+		tablePanel.add(createScrollPane(table_sessions), BorderLayout.CENTER);
 		return tablePanel;
 	}
 
 	private JPanel createVagasTab() {
-		JPanel tablePanel = new JPanel(new BorderLayout(0, 12));
-		tablePanel.setBackground(Color.WHITE);
-		tablePanel.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(new Color(222, 228, 235)),
-			BorderFactory.createEmptyBorder(16, 16, 16, 16)
-		));
-
-		JLabel tableTitle = new JLabel("Vagas de Estacionamento");
-		tableTitle.setFont(new Font("SansSerif", Font.BOLD, 16));
-		tableTitle.setForeground(TEXT);
-		tablePanel.add(tableTitle, BorderLayout.NORTH);
+		JPanel tablePanel = createCardPanel("Vagas de Estacionamento");
 
 		String[] columns = {"Vaga (spotName)", "Andar (floor)", "Tipo (type)", "Status", "Placa (licensePlate)"};
-		DefaultTableModel model = new DefaultTableModel(null, columns) {
-			private static final long serialVersionUID = 1L;
-
-			@Override
-			public boolean isCellEditable(int row, int column) {
-				return false;
-			}
-		};
+		DefaultTableModel model = createReadOnlyModel(columns);
 
 		table_vagas = createStyledTable(model);
 
@@ -376,35 +462,15 @@ public class HomeWindow extends JFrame {
 		}
 		table_vagas.getColumnModel().getColumn(3).setCellRenderer(new VagaStatusRenderer());
 
-		JScrollPane scrollPane = new JScrollPane(table_vagas);
-		scrollPane.setBorder(BorderFactory.createLineBorder(new Color(222, 228, 235)));
-		scrollPane.getViewport().setBackground(Color.WHITE);
-		tablePanel.add(scrollPane, BorderLayout.CENTER);
+		tablePanel.add(createScrollPane(table_vagas), BorderLayout.CENTER);
 		return tablePanel;
 	}
 
 	private JPanel createVehiclesTab() {
-		JPanel tablePanel = new JPanel(new BorderLayout(0, 12));
-		tablePanel.setBackground(Color.WHITE);
-		tablePanel.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(new Color(222, 228, 235)),
-			BorderFactory.createEmptyBorder(16, 16, 16, 16)
-		));
+		JPanel tablePanel = createCardPanel("Veículos Cadastrados");
 
-		JLabel tableTitle = new JLabel("Veículos Cadastrados");
-		tableTitle.setFont(new Font("SansSerif", Font.BOLD, 16));
-		tableTitle.setForeground(TEXT);
-		tablePanel.add(tableTitle, BorderLayout.NORTH);
-
-		String[] columns = {"Placa (licensePlate)", "Marca (brand)", "Modelo (model)", "Tipo (type)", "Proprietário (username)"};
-		DefaultTableModel model = new DefaultTableModel(null, columns) {
-			private static final long serialVersionUID = 1L;
-
-			@Override
-			public boolean isCellEditable(int row, int column) {
-				return false;
-			}
-		};
+		String[] columns = {"Placa (licensePlate)", "Marca (brand)", "Modelo (model)", "Tipo (type)", "Proprietário (ownerUsername)"};
+		DefaultTableModel model = createReadOnlyModel(columns);
 
 		table_vehicles = createStyledTable(model);
 
@@ -413,22 +479,106 @@ public class HomeWindow extends JFrame {
 			table_vehicles.getColumnModel().getColumn(column).setCellRenderer(textRenderer);
 		}
 
-		JScrollPane scrollPane = new JScrollPane(table_vehicles);
+		tablePanel.add(createScrollPane(table_vehicles), BorderLayout.CENTER);
+		return tablePanel;
+	}
+
+	private JPanel createTicketsTab() {
+		JPanel tablePanel = createCardPanel("Histórico e Tickets Ativos");
+
+		String[] columns = {"Ticket ID", "Placa", "Vaga", "Andar", "Tipo", "Entrada", "Saída", "Min", "Taxa", "Estado"};
+		DefaultTableModel model = createReadOnlyModel(columns);
+
+		table_tickets = createStyledTable(model);
+
+		DefaultTableCellRenderer textRenderer = createTextRenderer();
+		for (int column = 0; column < columns.length; column++) {
+			table_tickets.getColumnModel().getColumn(column).setCellRenderer(textRenderer);
+		}
+
+		tablePanel.add(createScrollPane(table_tickets), BorderLayout.CENTER);
+		return tablePanel;
+	}
+
+	private JPanel createLogsPanel() {
+		JPanel logPanel = new JPanel(new BorderLayout(0, 8));
+		logPanel.setBackground(Color.WHITE);
+		logPanel.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(new Color(222, 228, 235)),
+			BorderFactory.createEmptyBorder(10, 14, 10, 14)
+		));
+
+		JPanel logHeader = new JPanel(new BorderLayout());
+		logHeader.setOpaque(false);
+		JLabel lblLogs = new JLabel("Logs em Tempo Real ([SERVIDOR] Requisições/Respostas | [CLIENTE] Login/Logout)");
+		lblLogs.setFont(new Font("SansSerif", Font.BOLD, 13));
+		lblLogs.setForeground(TEXT);
+
+		JButton btnClear = createButton("Limpar Logs", false);
+		btnClear.addActionListener(e -> {
+			if (txt_logs != null) txt_logs.setText("");
+		});
+
+		logHeader.add(lblLogs, BorderLayout.WEST);
+		logHeader.add(btnClear, BorderLayout.EAST);
+		logPanel.add(logHeader, BorderLayout.NORTH);
+
+		txt_logs = new JTextArea();
+		txt_logs.setEditable(false);
+		txt_logs.setFont(new Font("Monospaced", Font.PLAIN, 12));
+		txt_logs.setBackground(new Color(24, 28, 36));
+		txt_logs.setForeground(new Color(230, 236, 245));
+		txt_logs.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+
+		JScrollPane scroll = new JScrollPane(txt_logs);
+		scroll.setBorder(BorderFactory.createLineBorder(new Color(222, 228, 235)));
+		scroll.setPreferredSize(new Dimension(600, 175));
+		logPanel.add(scroll, BorderLayout.CENTER);
+		return logPanel;
+	}
+
+	private JPanel createCardPanel(String title) {
+		JPanel tablePanel = new JPanel(new BorderLayout(0, 10));
+		tablePanel.setBackground(Color.WHITE);
+		tablePanel.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(new Color(222, 228, 235)),
+			BorderFactory.createEmptyBorder(14, 16, 14, 16)
+		));
+
+		JLabel tableTitle = new JLabel(title);
+		tableTitle.setFont(new Font("SansSerif", Font.BOLD, 15));
+		tableTitle.setForeground(TEXT);
+		tablePanel.add(tableTitle, BorderLayout.NORTH);
+		return tablePanel;
+	}
+
+	private DefaultTableModel createReadOnlyModel(String[] columns) {
+		return new DefaultTableModel(null, columns) {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public boolean isCellEditable(int row, int column) {
+				return false;
+			}
+		};
+	}
+
+	private JScrollPane createScrollPane(JTable table) {
+		JScrollPane scrollPane = new JScrollPane(table);
 		scrollPane.setBorder(BorderFactory.createLineBorder(new Color(222, 228, 235)));
 		scrollPane.getViewport().setBackground(Color.WHITE);
-		tablePanel.add(scrollPane, BorderLayout.CENTER);
-		return tablePanel;
+		return scrollPane;
 	}
 
 	private JTable createStyledTable(DefaultTableModel model) {
 		JTable table = new JTable(model);
 		table.setFont(new Font("SansSerif", Font.PLAIN, 13));
 		table.setForeground(TEXT);
-		table.setRowHeight(32);
+		table.setRowHeight(30);
 		table.setShowVerticalLines(false);
 		table.setShowHorizontalLines(true);
 		table.setGridColor(new Color(232, 236, 241));
-		table.setIntercellSpacing(new java.awt.Dimension(0, 1));
+		table.setIntercellSpacing(new Dimension(0, 1));
 		table.setSelectionBackground(new Color(220, 235, 250));
 		table.setSelectionForeground(TEXT);
 		table.setFillsViewportHeight(true);
@@ -474,10 +624,12 @@ public class HomeWindow extends JFrame {
 		int aba = tabbedPane.getSelectedIndex();
 		if (aba == 0) {
 			adicionarUsuarioDialog();
-		} else if (aba == 1) {
-			adicionarVagaDialog();
 		} else if (aba == 2) {
+			adicionarVagaDialog();
+		} else if (aba == 3) {
 			adicionarVeiculoDialog();
+		} else {
+			JOptionPane.showMessageDialog(this, "Selecione a aba Usuários, Vagas ou Veículos para adicionar registros.", "Informação", JOptionPane.INFORMATION_MESSAGE);
 		}
 	}
 
@@ -485,10 +637,12 @@ public class HomeWindow extends JFrame {
 		int aba = tabbedPane.getSelectedIndex();
 		if (aba == 0) {
 			atualizarUsuarioDialog();
-		} else if (aba == 1) {
-			atualizarVagaDialog();
 		} else if (aba == 2) {
+			atualizarVagaDialog();
+		} else if (aba == 3) {
 			atualizarVeiculoDialog();
+		} else {
+			JOptionPane.showMessageDialog(this, "Selecione a aba Usuários, Vagas ou Veículos para atualizar registros.", "Informação", JOptionPane.INFORMATION_MESSAGE);
 		}
 	}
 
@@ -496,14 +650,16 @@ public class HomeWindow extends JFrame {
 		int aba = tabbedPane.getSelectedIndex();
 		if (aba == 0) {
 			apagarUsuarioDialog();
-		} else if (aba == 1) {
-			apagarVagaDialog();
 		} else if (aba == 2) {
+			apagarVagaDialog();
+		} else if (aba == 3) {
 			apagarVeiculoDialog();
+		} else {
+			JOptionPane.showMessageDialog(this, "Selecione a aba Usuários, Vagas ou Veículos para apagar registros.", "Informação", JOptionPane.INFORMATION_MESSAGE);
 		}
 	}
 
-	// --- Diálogos de Usuário (register, updateusername, updateuserpassword, deleteuser) ---
+	// --- Diálogos de Usuário ---
 
 	private void adicionarUsuarioDialog() {
 		JTextField txtName = new JTextField();
@@ -628,7 +784,7 @@ public class HomeWindow extends JFrame {
 		}
 	}
 
-	// --- Diálogos de Vaga (createvaga, updatevaga, deletevaga, findvehicle) ---
+	// --- Diálogos de Vaga ---
 
 	private void adicionarVagaDialog() {
 		JTextField txtSpotName = new JTextField();
@@ -636,7 +792,7 @@ public class HomeWindow extends JFrame {
 		JComboBox<String> cbType = new JComboBox<>(new String[] {"combustao", "eletrico"});
 
 		JPanel panel = new JPanel(new GridLayout(0, 1, 4, 4));
-		panel.add(new JLabel("Identificador da Vaga (spotName):"));
+		panel.add(new JLabel("Identificador da Vaga (spotName, 1-4 chars):"));
 		panel.add(txtSpotName);
 		panel.add(new JLabel("Andar (floor):"));
 		panel.add(txtFloor);
@@ -680,39 +836,29 @@ public class HomeWindow extends JFrame {
 		int modelRow = table_vagas.convertRowIndexToModel(viewRow);
 		String currentSpotName = String.valueOf(table_vagas.getModel().getValueAt(modelRow, 0));
 		String currentFloor = String.valueOf(table_vagas.getModel().getValueAt(modelRow, 1));
-		String currentType = String.valueOf(table_vagas.getModel().getValueAt(modelRow, 2));
 		String currentStatus = String.valueOf(table_vagas.getModel().getValueAt(modelRow, 3));
-		String currentPlate = String.valueOf(table_vagas.getModel().getValueAt(modelRow, 4));
-		if ("-".equals(currentPlate)) currentPlate = "";
 
 		JTextField txtNewSpotName = new JTextField(currentSpotName);
 		JTextField txtFloor = new JTextField(currentFloor);
-		JComboBox<String> cbType = new JComboBox<>(new String[] {"combustao", "eletrico"});
-		cbType.setSelectedItem(currentType);
-		JComboBox<String> cbStatus = new JComboBox<>(new String[] {"disponivel", "ocupada", "fora_de_servico"});
-		cbStatus.setSelectedItem(currentStatus);
-		JTextField txtPlate = new JTextField(currentPlate);
+		JComboBox<String> cbStatus = new JComboBox<>(new String[] {"disponivel", "fora_de_servico"});
+		if ("disponivel".equals(currentStatus) || "fora_de_servico".equals(currentStatus)) {
+			cbStatus.setSelectedItem(currentStatus);
+		}
 
 		JPanel panel = new JPanel(new GridLayout(0, 1, 4, 4));
-		panel.add(new JLabel("Vaga atual: " + currentSpotName));
+		panel.add(new JLabel("Vaga atual: " + currentSpotName + " (status atual: " + currentStatus + ")"));
 		panel.add(new JLabel("Novo nome da vaga (newSpotName):"));
 		panel.add(txtNewSpotName);
 		panel.add(new JLabel("Andar (floor):"));
 		panel.add(txtFloor);
-		panel.add(new JLabel("Tipo (type):"));
-		panel.add(cbType);
-		panel.add(new JLabel("Status:"));
+		panel.add(new JLabel("Status (EP-3: ocupação apenas via entervehicle):"));
 		panel.add(cbStatus);
-		panel.add(new JLabel("Placa do Veículo (obrigatória se status = ocupada):"));
-		panel.add(txtPlate);
 
 		int result = JOptionPane.showConfirmDialog(this, panel, "Atualizar Vaga (updatevaga)", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
 		if (result == JOptionPane.OK_OPTION) {
 			String newSpotName = txtNewSpotName.getText().trim();
 			String floorStr = txtFloor.getText().trim();
-			String type = (String) cbType.getSelectedItem();
 			String status = (String) cbStatus.getSelectedItem();
-			String plate = txtPlate.getText().trim();
 
 			int floor;
 			try {
@@ -729,11 +875,7 @@ public class HomeWindow extends JFrame {
 				data.addProperty("newSpotName", newSpotName);
 			}
 			data.addProperty("floor", floor);
-			data.addProperty("type", type);
 			data.addProperty("status", status);
-			if (!plate.isEmpty()) {
-				data.addProperty("licensePlate", plate);
-			}
 
 			JsonObject req = new JsonObject();
 			req.addProperty("method", "updatevaga");
@@ -810,9 +952,12 @@ public class HomeWindow extends JFrame {
 				if (resVehicle != null && resVehicle.has("statusCode") && resVehicle.get("statusCode").getAsInt() == 200
 						&& resVehicle.has("data") && !resVehicle.get("data").isJsonNull()) {
 					JsonObject vData = resVehicle.getAsJsonObject("data");
+					String modelText = vData.has("model") && !vData.get("model").isJsonNull()
+							? vData.get("model").getAsString()
+							: "-";
 					sb.append("Dados do Veículo:\n");
 					sb.append(" - Marca: ").append(vData.get("brand").getAsString()).append("\n");
-					sb.append(" - Modelo: ").append(vData.get("model").getAsString()).append("\n");
+					sb.append(" - Modelo: ").append(modelText).append("\n");
 					sb.append(" - Tipo: ").append(vData.get("type").getAsString()).append("\n\n");
 				} else {
 					sb.append("Dados do Veículo: Não encontrado no cadastro.\n\n");
@@ -824,7 +969,13 @@ public class HomeWindow extends JFrame {
 					sb.append("Localização na Garagem (findvehicle):\n");
 					sb.append(" - Vaga (spotName): ").append(sData.get("spotName").getAsString()).append("\n");
 					sb.append(" - Andar (floor): ").append(sData.get("floor").getAsInt()).append("\n");
-					sb.append(" - Status: ").append(sData.get("status").getAsString());
+					sb.append(" - Status: ").append(sData.get("status").getAsString()).append("\n");
+					if (sData.has("ticketId") && !sData.get("ticketId").isJsonNull()) {
+						sb.append(" - Ticket ID: ").append(sData.get("ticketId").getAsString()).append("\n");
+					}
+					if (sData.has("entryTime") && !sData.get("entryTime").isJsonNull()) {
+						sb.append(" - Entrada (entryTime): ").append(sData.get("entryTime").getAsString());
+					}
 				} else {
 					String msg = resSpot != null && resSpot.has("message") ? resSpot.get("message").getAsString() : "Não estacionado.";
 					sb.append("Localização na Garagem: ").append(msg);
@@ -835,7 +986,7 @@ public class HomeWindow extends JFrame {
 		}.execute();
 	}
 
-	// --- Diálogos de Veículo (createvehicle, updatevehicle, deletevehicle) ---
+	// --- Diálogos de Veículo ---
 
 	private void adicionarVeiculoDialog() {
 		List<User> users = sessionService.getAllUsers();
@@ -853,13 +1004,13 @@ public class HomeWindow extends JFrame {
 		JComboBox<String> cbType = new JComboBox<>(new String[] {"combustao", "eletrico"});
 
 		JPanel panel = new JPanel(new GridLayout(0, 1, 4, 4));
-		panel.add(new JLabel("Proprietário (username):"));
+		panel.add(new JLabel("Proprietário (ownerUsername):"));
 		panel.add(cbOwner);
-		panel.add(new JLabel("Placa (licensePlate):"));
+		panel.add(new JLabel("Placa (licensePlate, 7 caracteres alfanuméricos):"));
 		panel.add(txtPlate);
 		panel.add(new JLabel("Marca (brand):"));
 		panel.add(txtBrand);
-		panel.add(new JLabel("Modelo (model):"));
+		panel.add(new JLabel("Modelo (model, opcional):"));
 		panel.add(txtModel);
 		panel.add(new JLabel("Tipo (type):"));
 		panel.add(cbType);
@@ -878,7 +1029,11 @@ public class HomeWindow extends JFrame {
 			data.addProperty("username", owner);
 			data.addProperty("licensePlate", plate);
 			data.addProperty("brand", brand);
-			data.addProperty("model", model);
+			if (model.isEmpty()) {
+				data.add("model", JsonNull.INSTANCE);
+			} else {
+				data.addProperty("model", model);
+			}
 			data.addProperty("type", type);
 
 			JsonObject req = new JsonObject();
@@ -899,6 +1054,7 @@ public class HomeWindow extends JFrame {
 		String licensePlate = String.valueOf(table_vehicles.getModel().getValueAt(modelRow, 0));
 		String currentBrand = String.valueOf(table_vehicles.getModel().getValueAt(modelRow, 1));
 		String currentModel = String.valueOf(table_vehicles.getModel().getValueAt(modelRow, 2));
+		if ("-".equals(currentModel)) currentModel = "";
 		String currentType = String.valueOf(table_vehicles.getModel().getValueAt(modelRow, 3));
 
 		JTextField txtBrand = new JTextField(currentBrand);
@@ -910,7 +1066,7 @@ public class HomeWindow extends JFrame {
 		panel.add(new JLabel("Placa (licensePlate): " + licensePlate));
 		panel.add(new JLabel("Marca (brand):"));
 		panel.add(txtBrand);
-		panel.add(new JLabel("Modelo (model):"));
+		panel.add(new JLabel("Modelo (model, deixe vazio para limpar):"));
 		panel.add(txtModel);
 		panel.add(new JLabel("Tipo (type):"));
 		panel.add(cbType);
@@ -925,7 +1081,11 @@ public class HomeWindow extends JFrame {
 			data.addProperty("token", Session.SERVER_ADMIN_TOKEN);
 			data.addProperty("licensePlate", licensePlate);
 			data.addProperty("brand", brand);
-			data.addProperty("model", model);
+			if (model.isEmpty()) {
+				data.add("model", JsonNull.INSTANCE);
+			} else {
+				data.addProperty("model", model);
+			}
 			data.addProperty("type", type);
 
 			JsonObject req = new JsonObject();

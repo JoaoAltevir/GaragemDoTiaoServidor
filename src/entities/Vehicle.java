@@ -8,7 +8,7 @@ public class Vehicle {
     private String brand;
     private String model;
     private String type;
-    private String username;
+    private String ownerUsername;
     private Timestamp createdAt;
     private Timestamp updatedAt;
 
@@ -44,12 +44,20 @@ public class Vehicle {
         this.type = type;
     }
 
+    public String getOwnerUsername() {
+        return ownerUsername;
+    }
+
+    public void setOwnerUsername(String ownerUsername) {
+        this.ownerUsername = ownerUsername;
+    }
+
     public String getUsername() {
-        return username;
+        return ownerUsername;
     }
 
     public void setUsername(String username) {
-        this.username = username;
+        this.ownerUsername = username;
     }
 
     public Timestamp getCreatedAt() {

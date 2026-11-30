@@ -27,7 +27,7 @@ SET time_zone = "+00:00";
 -- Estrutura para tabela `sessao_usuario`
 --
 
-CREATE TABLE `sessao_usuario` (
+CREATE TABLE IF NOT EXISTS `sessao_usuario` (
   `token` varchar(255) NOT NULL,
   `username` varchar(20) NOT NULL,
   `ip_address` varchar(45) NOT NULL,
@@ -40,7 +40,7 @@ CREATE TABLE `sessao_usuario` (
 -- Estrutura para tabela `usuario`
 --
 
-CREATE TABLE `usuario` (
+CREATE TABLE IF NOT EXISTS `usuario` (
   `username` varchar(20) NOT NULL,
   `name` varchar(100) NOT NULL,
   `password` varchar(255) NOT NULL,
@@ -62,7 +62,7 @@ INSERT IGNORE INTO `usuario` (`username`, `name`, `password`, `role`) VALUES
 -- Estrutura para tabela `veiculo`
 --
 
-CREATE TABLE `veiculo` (
+CREATE TABLE IF NOT EXISTS `veiculo` (
   `license_plate` varchar(7) NOT NULL,
   `brand` varchar(20) NOT NULL,
   `model` varchar(20) DEFAULT NULL,
@@ -78,7 +78,7 @@ CREATE TABLE `veiculo` (
 -- Estrutura para tabela `vaga`
 --
 
-CREATE TABLE `vaga` (
+CREATE TABLE IF NOT EXISTS `vaga` (
   `spot_name` varchar(4) NOT NULL,
   `floor` int(11) NOT NULL,
   `type` enum('eletrico','combustao') NOT NULL,
@@ -86,6 +86,31 @@ CREATE TABLE `vaga` (
   `license_plate` varchar(7) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NULL DEFAULT NULL ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Estrutura para tabela `ticket` (EP-3)
+-- Armazena o histórico imutável de entradas e saídas (sem FK em cascata para preservar histórico após renomear vaga ou excluir veículo/usuário)
+--
+
+CREATE TABLE IF NOT EXISTS `ticket` (
+  `ticket_id` varchar(36) NOT NULL,
+  `license_plate` varchar(7) NOT NULL,
+  `spot_name` varchar(4) NOT NULL,
+  `floor` int(11) NOT NULL,
+  `type` enum('eletrico','combustao') NOT NULL,
+  `entry_time` varchar(19) NOT NULL,
+  `exit_time` varchar(19) DEFAULT NULL,
+  `duration_minutes` int(11) DEFAULT NULL,
+  `amount` decimal(10,2) DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NULL DEFAULT NULL ON UPDATE current_timestamp(),
+  PRIMARY KEY (`ticket_id`),
+  KEY `idx_ticket_license_plate_active` (`license_plate`, `is_active`),
+  KEY `idx_ticket_spot_active` (`spot_name`, `is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
@@ -117,7 +142,7 @@ ALTER TABLE `veiculo`
 --
 ALTER TABLE `vaga`
   ADD PRIMARY KEY (`spot_name`),
-  ADD KEY `fk_license_plate_vaga` (`license_plate`);
+  ADD UNIQUE KEY `uq_vaga_license_plate` (`license_plate`);
 
 --
 -- Restrições para tabelas despejadas

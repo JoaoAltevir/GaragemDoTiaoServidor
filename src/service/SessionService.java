@@ -1,17 +1,22 @@
 package service;
 
+import java.util.List;
+
+import entities.Session;
+import entities.SessionUser;
+import entities.Ticket;
 import entities.User;
 import entities.Vaga;
 import entities.Vehicle;
-import entities.SessionUser;
-import entities.Session;
-
-import java.util.List;
 
 public class SessionService {
 
     public List<User> getAllUsers() {
         return Session.getUsers();
+    }
+
+    public List<SessionUser> getAllSessionUsers() {
+        return Session.getSessionUsers();
     }
 
     public List<Vaga> getAllVagas() {
@@ -20,6 +25,10 @@ public class SessionService {
 
     public List<Vehicle> getAllVehicles() {
         return Session.getVehicles();
+    }
+
+    public List<Ticket> getAllTickets() {
+        return Session.getTickets();
     }
 
     public void insertUsers(List<User> users) {

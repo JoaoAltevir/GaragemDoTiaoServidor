@@ -18,7 +18,6 @@ import javax.swing.JOptionPane;
 import javax.swing.BorderFactory;
 import javax.swing.SwingConstants;
 
-
 public class MainWindow extends JFrame {
 
 	private static final long serialVersionUID = 1L;
@@ -28,7 +27,6 @@ public class MainWindow extends JFrame {
 	private static final Color TEXT = new Color(35, 45, 58);
 	private static final Color MUTED_TEXT = new Color(100, 112, 128);
 	private static final Color ACCENT = new Color(36, 95, 156);
-
 
 	/**
 	 * Launch the application.
@@ -56,33 +54,35 @@ public class MainWindow extends JFrame {
 
 	}
 
-	
 	public void abrirHome(int port) {
-		
+
 		this.home = new HomeWindow(port, this);
 		home.setVisible(true);
 		this.setVisible(false);
-		
+
 	}
 
 	private void iniciarComValidacao() {
 		String portText = textField.getText() != null ? textField.getText().trim() : "";
 		if (portText.isEmpty()) {
-			JOptionPane.showMessageDialog(this, "Por favor, informe a porta do servidor.", "Campo Obrigatório", JOptionPane.WARNING_MESSAGE);
+			JOptionPane.showMessageDialog(this, "Por favor, informe a porta do servidor.", "Campo Obrigatório",
+					JOptionPane.WARNING_MESSAGE);
 			return;
 		}
 		try {
 			int port = Integer.parseInt(portText);
 			if (port < 1 || port > 65535) {
-				JOptionPane.showMessageDialog(this, "Informe uma porta válida entre 1 e 65535.", "Porta Inválida", JOptionPane.WARNING_MESSAGE);
+				JOptionPane.showMessageDialog(this, "Informe uma porta válida entre 1 e 65535.", "Porta Inválida",
+						JOptionPane.WARNING_MESSAGE);
 				return;
 			}
 			abrirHome(port);
 		} catch (NumberFormatException ex) {
-			JOptionPane.showMessageDialog(this, "A porta deve ser um número inteiro válido.", "Formato Inválido", JOptionPane.ERROR_MESSAGE);
+			JOptionPane.showMessageDialog(this, "A porta deve ser um número inteiro válido.", "Formato Inválido",
+					JOptionPane.ERROR_MESSAGE);
 		}
 	}
-	
+
 	public void initComponents() {
 		setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
 		setTitle("Garagem do Tiao - Servidor");
@@ -98,9 +98,8 @@ public class MainWindow extends JFrame {
 		JPanel card = new JPanel(new GridBagLayout());
 		card.setBackground(Color.WHITE);
 		card.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(new Color(222, 228, 235)),
-			new EmptyBorder(28, 32, 28, 32)
-		));
+				BorderFactory.createLineBorder(new Color(222, 228, 235)),
+				new EmptyBorder(28, 32, 28, 32)));
 
 		GridBagConstraints cardConstraints = new GridBagConstraints();
 		cardConstraints.gridx = 0;
@@ -134,9 +133,8 @@ public class MainWindow extends JFrame {
 		textField.setColumns(12);
 		textField.setPreferredSize(new Dimension(180, 36));
 		textField.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(new Color(205, 213, 222)),
-			BorderFactory.createEmptyBorder(6, 9, 6, 9)
-		));
+				BorderFactory.createLineBorder(new Color(205, 213, 222)),
+				BorderFactory.createEmptyBorder(6, 9, 6, 9)));
 		textField.addActionListener(e -> iniciarComValidacao());
 		cardConstraints.gridy = 3;
 		cardConstraints.insets = new Insets(0, 0, 18, 0);
